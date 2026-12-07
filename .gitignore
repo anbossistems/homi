@@ -1,0 +1,23 @@
+# Сборка ESP-IDF — пересоздаётся командой build.ps1
+source/homi-fw/build/
+source/homi-fw/managed_components/
+source/homi-fw/sdkconfig.old
+source/homi-fw/_archive/
+
+# Готовые прошивки: в них вшиты домашний адрес HA и ID станций — только локально
+firmware/
+
+# Домашние настройки (адрес HA, ID станций) — образец в main/local_config.example.h
+source/homi-fw/main/local_config.h
+
+# Python и редакторы
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+
+# Секреты и дампы флеша — никогда не коммитить
+secrets.yaml
+*token*.txt
+*.dump
+dump*.bin

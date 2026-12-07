@@ -1,0 +1,1563 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Хоми — брелок (симулятор)</title>
+<style>
+  :root { --bg:#15181d; --panel:#1c2029; --line:#2c323d; --text:#dfe6f0; --muted:#8b98a5; }
+  * { box-sizing:border-box; }
+  body { margin:0; overflow:hidden; background:var(--bg); color:var(--text); font-family:"Segoe UI",system-ui,sans-serif; display:flex; gap:22px; padding:18px; align-items:flex-start; }
+  .left { display:flex; flex-direction:column; align-items:center; }
+  .device { width:420px; height:420px; border-radius:50%; background:#0b0d11; box-shadow:0 0 0 10px #2a2e36, 0 18px 50px rgba(0,0,0,.6); overflow:hidden; }
+  canvas { width:420px; height:420px; display:block; touch-action:none; cursor:grab; }
+  .phys { display:flex; gap:16px; margin-top:14px; }
+  .key { width:96px; height:60px; border-radius:14px; background:linear-gradient(#2b313c,#1d222b); border:1px solid #39404d;
+         display:flex; flex-direction:column; align-items:center; justify-content:center; cursor:pointer; user-select:none; transition:transform .06s, box-shadow .06s; }
+  .key span { font-size:14px; font-weight:600; }
+  .key small { font-size:10px; color:var(--muted); margin-top:2px; }
+  .key.pressed { transform:translateY(2px); box-shadow:inset 0 0 18px rgba(60,140,255,.5); border-color:#2f6fd0; }
+  .hint { margin-top:10px; font-size:12px; color:var(--muted); width:420px; text-align:center; }
+  .panel { width:340px; }
+  h2 { font-size:13px; margin:12px 0 6px; color:var(--text); }
+  .sub { font-size:11.5px; color:var(--muted); margin-bottom:8px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:6px; }
+  .row { display:flex; gap:5px; margin-bottom:6px; }
+  .row button { flex:1; }
+  button { padding:7px 9px; border-radius:9px; border:1px solid var(--line); background:var(--panel); color:var(--text);
+           font-size:12px; cursor:pointer; font-family:inherit; text-align:left; }
+  button:hover { background:#242a35; }
+  button.active { background:#1c3a66; border-color:#2f6fd0; }
+  .status { margin-top:8px; font-size:11.5px; min-height:30px; color:var(--muted); }
+  .ok { color:#5ac888; } .err { color:#ef6b6b; }
+</style>
+</head>
+<body>
+<div class="left">
+  <div class="device"><canvas id="c" width="720" height="720"></canvas></div>
+  <div class="phys">
+    <div class="key" id="btnBoot"><span>BOOT</span><small>GPIO0</small></div>
+    <div class="key" id="btnPwr"><span>PWR</span><small>питание</small></div>
+  </div>
+  <div class="hint">Свайп ← → экраны · ↓ на глазах — настройки · тап по глазам — приветствие<br>BOOT: тап — назад, 2× — Хоми, удержание — настройки · PWR: тап — сон, удержание — выкл</div>
+</div>
+
+<div class="panel">
+  <h2>Экраны</h2>
+  <div class="grid" id="pageButtons"></div>
+  <div class="row" id="subBtns">
+    <button onclick="openWifi()">Wi-Fi</button>
+    <button onclick="openBt()">Bluetooth</button>
+  </div>
+  <div class="row">
+    <button onclick="openSettings()">Настройки</button>
+    <button onclick="goBack()">Назад</button>
+    <button onclick="goHome()">Хоми</button>
+  </div>
+
+  <h2>Эмоции</h2>
+  <div class="grid" id="moodButtons"></div>
+
+  <h2>События → эмоции</h2>
+  <div class="sub">Реакции на события Home Assistant.</div>
+  <div class="grid" id="eventButtons"></div>
+
+  <div class="status" id="status">запуск…</div>
+</div>
+
+<script>
+const TOKEN = "";
+const USD_URL = "http://192.168.1.10:8099/usd";
+const W = 360, S = 2;
+
+const C = { bg:"#0b0d11", card:"#1a1e28", card2:"#232833", on:"#1c3a66", blue:"#3c8cff",
+            grey:"#7a8496", white:"#f0f4fa", dim:"#383e4c", green:"#4ec98a", red:"#ef6b6b", yellow:"#f5c451" };
+
+const PAGES = ["pet","ha","weather","usd","ai","alarm","calc","timer"];
+const PAGE_NAMES = { pet:"Хоми", ha:"HA", weather:"Погода", usd:"Доллар",
+                     ai:"DeepSeek", alarm:"Будильник", calc:"Калькулятор", timer:"Таймер" };
+
+let pi = 0, haRoom = -1, history = [], sub = null, settings = false;
+let screenOff = false, powerOff = false;
+let vol = 60, bright = 80;
+let mood = "neutral", greetUntil = 0, greetForce = false;
+let volStep = 0;
+
+const state = { temps:{}, hums:{}, weather:"—", t_street:null, usd:null, usdChange:null, usdDate:null, lights:{} };
+
+// ---------- утилиты рисования ----------
+const canvas = document.getElementById("c"), ctx = canvas.getContext("2d");
+function rr(x,y,w,h,r,color){ ctx.fillStyle=color; ctx.beginPath();
+  const rs=Math.min(r,w/2,h/2);
+  ctx.moveTo((x+rs)*S,y*S); ctx.lineTo((x+w-rs)*S,y*S); ctx.quadraticCurveTo((x+w)*S,y*S,(x+w)*S,(y+rs)*S);
+  ctx.lineTo((x+w)*S,(y+h-rs)*S); ctx.quadraticCurveTo((x+w)*S,(y+h)*S,(x+w-rs)*S,(y+h)*S);
+  ctx.lineTo((x+rs)*S,(y+h)*S); ctx.quadraticCurveTo(x*S,(y+h)*S,x*S,(y+h-rs)*S);
+  ctx.lineTo(x*S,(y+rs)*S); ctx.quadraticCurveTo(x*S,y*S,(x+rs)*S,y*S); ctx.closePath(); ctx.fill(); }
+function text(str,x,y,size,color,align="center",weight="400"){ ctx.fillStyle=color;
+  ctx.font=weight+" "+(size*S)+"px 'Segoe UI',system-ui,sans-serif"; ctx.textAlign=align; ctx.textBaseline="middle";
+  ctx.fillText(str,x*S,y*S); }
+function circle(x,y,r,color){ ctx.beginPath(); ctx.fillStyle=color; ctx.arc(x*S,y*S,r*S,0,Math.PI*2); ctx.fill(); }
+function topBar(back=true, home=true){
+  if(back){ circle(72,58,18,"#232833"); text("←",72,58,17,C.white); }
+  if(home){ circle(288,58,18,"#232833"); text("⌂",288,58,16,C.white); }
+}
+function status(t, cls){ const el=document.getElementById("status"); el.textContent=t; el.className="status "+(cls||""); }
+
+// ---------- Home Assistant: REST ----------
+async function api(path, opts={}){
+  const res = await fetch(path, { ...opts, headers:{ "Authorization":"Bearer "+TOKEN,
+      "Content-Type":"application/json", ...(opts.headers||{}) } });
+  if(!res.ok) throw new Error(res.status+" "+ (await res.text()).slice(0,80));
+  return res.json();
+}
+
+// ---------- реестр: комнаты и сущности ----------
+let haAreas = [], areaOf = {}, nameOf = {}, registryReady = false;
+const HA_DOMAINS = ["light","media_player","climate","switch","cover","vacuum","fan","lock","sensor","binary_sensor"];
+const SERVICE_READY = ["light","switch","fan","media_player","climate","cover","lock"];
+
+function loadRegistry(){
+  const proto = location.protocol === "https:" ? "wss://" : "ws://";
+  const ws = new WebSocket(proto + location.host + "/api/websocket");
+  let next = 1; const pend = {};
+  const send = (payload, cb) => { const id = next++; pend[id] = cb; ws.send(JSON.stringify({ id, ...payload })); };
+
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === "auth_required") { ws.send(JSON.stringify({type:"auth", access_token: TOKEN})); return; }
+    if (msg.type === "auth_ok") {
+      send({type:"config/area_registry/list"}, (areas) => {
+        haAreas = (areas||[]).map(a => ({id:a.area_id, name:a.name}));
+        send({type:"config/device_registry/list"}, (devices) => {
+          const devArea = {};
+          (devices||[]).forEach(d => { if(d.area_id) devArea[d.id] = d.area_id; });
+          send({type:"config/entity_registry/list"}, (ents) => {
+            (ents||[]).forEach(e => {
+              const dom = e.entity_id.split(".")[0];
+              if (!HA_DOMAINS.includes(dom)) return;
+              if (e.hidden_by || e.disabled_by) return;
+              const area = e.area_id || devArea[e.device_id];
+              if (!area) return;
+              areaOf[e.entity_id] = area;
+              nameOf[e.entity_id] = e.name || e.original_name || e.entity_id.split(".")[1].replace(/_/g," ");
+            });
+            registryReady = true;
+            status("реестр HA загружен: " + haAreas.length + " комнат", "ok");
+            ws.close(); draw();
+          });
+        });
+      });
+      return;
+    }
+    if (msg.id && pend[msg.id]) { const cb = pend[msg.id]; delete pend[msg.id]; cb(msg.result); }
+  };
+  ws.onerror = () => status("реестр HA: ошибка соединения", "err");
+}
+
+function rooms(){
+  if(!registryReady) return [];
+  return haAreas.map(a => ({ id:a.id, name:a.name,
+    ents: Object.keys(areaOf).filter(e => areaOf[e] === a.id) }))
+    .filter(r => r.ents.length)
+    .sort((a,b) => b.ents.length - a.ents.length);
+}
+
+
+// резервный путь: шаблон HA через REST (если WebSocket не сработал)
+async function loadRegistryViaTemplate(){
+  try {
+    const tpl = "{%- set ns = namespace(items=[]) -%}" +
+      "{%- for a in areas() -%}" +
+      "{%- set ns.items = ns.items + [ {\"id\": a, \"name\": area_name(a), \"ents\": area_entities(a) | list} ] -%}" +
+      "{%- endfor -%}{{ ns.items | tojson }}";
+    const res = await fetch("/api/template", { method:"POST",
+      headers:{ "Authorization":"Bearer "+TOKEN, "Content-Type":"application/json" },
+      body: JSON.stringify({ template: tpl }) });
+    if(!res.ok) throw new Error(res.status);
+    const data = JSON.parse(await res.text());
+    const all = await api("/api/states");
+    const states = {};
+    all.forEach(s => states[s.entity_id] = s);
+    haAreas = [];
+    data.forEach(a => {
+      haAreas.push({ id:a.id, name:a.name });
+      (a.ents||[]).forEach(eid => {
+        const dom = eid.split(".")[0];
+        if(!HA_DOMAINS.includes(dom)) return;
+        const st = states[eid];
+        if(!st) return;
+        areaOf[eid] = a.id;
+        nameOf[eid] = st.attributes.friendly_name || eid.split(".")[1];
+        state.lights[eid] = st.state;
+      });
+    });
+    registryReady = true;
+    status("реестр HA (REST): " + haAreas.length + " комнат", "ok");
+    draw();
+  } catch(e) {
+    status("реестр HA недоступен: " + e.message, "err");
+  }
+}
+
+setTimeout(() => { if(!registryReady) loadRegistryViaTemplate(); }, 3500);
+
+// ---------- состояния сущностей ----------
+async function refreshStates(){
+  try {
+    const all = await api("/api/states");
+    all.forEach(s => {
+      if(areaOf[s.entity_id] === undefined) return;
+      state.lights[s.entity_id] = s.state;
+      attrs[s.entity_id] = s.attributes || {};
+      const fn = s.attributes && s.attributes.friendly_name;
+      if(fn) nameOf[s.entity_id] = fn;
+      const pic = s.attributes && s.attributes.entity_picture;
+      if(pic && !covers[s.entity_id]){
+        const img = new Image();
+        img.src = pic.startsWith("http") ? pic : (location.origin + pic);
+        covers[s.entity_id] = img;
+      }
+    });
+    draw();
+  } catch(e) { /* тихо */ }
+}
+
+async function refreshClimate(){
+  try {
+    const targets = { t_zal:"sensor.zal_ik_pult_s_datchikom_temperatura", h_zal:"sensor.zal_ik_pult_s_datchikom_vlazhnost",
+                      t_spal:"sensor.spalnia_ik_pult_s_datchikom_temperatura", h_spal:"sensor.spalnia_ik_pult_s_datchikom_vlazhnost" };
+    const st = await api("/api/states/weather.home_assistant").catch(()=>null);
+    if(st){ state.weather = st.state; state.t_street = st.attributes.temperature; }
+    const res = await Promise.all(Object.values(targets).map(id => api("/api/states/"+id).catch(()=>null)));
+    const vals = Object.keys(targets).map((k,i) => [k, res[i]]);
+    vals.forEach(([k,r]) => {
+      if(!r) return;
+      if(k.startsWith("t_")) state.temps[k] = parseFloat(r.state);
+      else state.hums[k] = parseFloat(r.state);
+    });
+    draw();
+  } catch(e) { /* тихо */ }
+}
+
+async function loadUsd(){
+  try { const r = await fetch(USD_URL, {cache:"no-store"}); const j = await r.json();
+        state.usd = j.usd; state.usdChange = j.change; state.usdDate = j.date; draw(); } catch(e) {}
+}
+
+async function callEntity(eid){
+  const dom = eid.split(".")[0];
+  const st = state.lights[eid];
+  let svc = null;
+  if (dom === "light" || dom === "switch" || dom === "fan") svc = dom + "/toggle";
+  else if (dom === "media_player") svc = "media_player/media_play_pause";
+  else if (dom === "climate") svc = (st === "off" ? "climate/turn_on" : "climate/turn_off");
+  else if (dom === "cover") svc = "cover/toggle";
+  else if (dom === "lock") svc = (st === "locked" ? "lock/unlock" : "lock/lock");
+  if (!svc) return;
+  try {
+    await api("/api/services/"+svc, { method:"POST", body: JSON.stringify({ entity_id: eid }) });
+    status("команда: " + (nameOf[eid]||eid), "ok");
+    setTimeout(refreshStates, 800);
+  } catch(e) { status("ошибка: "+e.message, "err"); }
+}
+
+async function haService(domain, service, data){
+  try {
+    await api("/api/services/"+domain+"/"+service, { method:"POST", body: JSON.stringify(data) });
+    status("ok: " + service, "ok");
+    setTimeout(refreshStates, 800);
+  } catch(e) { status("ошибка: " + e.message, "err"); }
+}
+
+async function stationCommand(eid, text){
+  await haService("yandex_station", "send_command", { entity_id: eid, text: text });
+}
+
+// ---------- эмоции ----------
+const MOODS = ["neutral","happy","surprised","wink","sleepy","love","thinking","sad","laugh","angry","attentive","alert","idea","dizzy"];
+const MOOD_NAMES = { neutral:"спокойные", happy:"радость", surprised:"удивление", wink:"подмигивание", sleepy:"сонные",
+  love:"влюблённые", thinking:"раздумья", sad:"грусть", laugh:"смех", angry:"злость", attentive:"внимание", alert:"тревога", idea:"идея", dizzy:"головокружение" };
+
+const EVENTS = [
+  { id:"notify",  label:"Уведомление",       mood:"surprised", ms:4000, note:"пришло уведомление" },
+  { id:"timer",   label:"Таймер сработал",   mood:"happy",     ms:6000, note:"таймер сработал" },
+  { id:"door",    label:"Кто-то пришёл",     mood:"wink",      ms:4000, note:"открылась дверь" },
+  { id:"light",   label:"Свет включили",     mood:"happy",     ms:3000, note:"включился свет" },
+  { id:"night",   label:"Ночь (23:00)",      mood:"sleepy",    ms:0,    note:"ночь — спим" },
+  { id:"battery", label:"Батарея < 20%",     mood:"sad",       ms:0,    note:"низкий заряд" },
+  { id:"error",   label:"Ошибка",            mood:"sad",       ms:5000, note:"что-то пошло не так" },
+  { id:"listen",  label:"Ассистент слушает", mood:"attentive", ms:5000, note:"слушаю…" },
+  { id:"think",   label:"Ассистент думает",  mood:"thinking",  ms:5000, note:"думаю…" },
+  { id:"reply",   label:"Ассистент отвечает",mood:"laugh",     ms:5000, note:"отвечаю" },
+  { id:"alarm",   label:"Будильник",         mood:"alert",     ms:8000, note:"подъём!" },
+  { id:"idea",    label:"Появилась идея",    mood:"idea",      ms:6000, note:"есть идея!" },
+  { id:"rain",    label:"Дождь на улице",    mood:"sad",       ms:0,    note:"на улице дождь" },
+  { id:"shake",   label:"Потрясли брелок",   mood:"dizzy",     ms:5000, note:"тряска — голова кругом" },
+  { id:"tired",   label:"Хоми устал",        mood:"sleepy",    ms:0,    note:"хочется спать" },
+];
+let eventTimer = null;
+let dizzyUntil = 0;          // головокружение после тряски
+let sleepiness = 0;          // 0..1 «усталость» Хоми
+let lastNightUse = 0;
+function fireEvent(id){
+  const ev = EVENTS.find(e => e.id === id); if(!ev) return;
+  if(ev.mood === "dizzy") dizzyUntil = performance.now() + ev.ms;
+  mood = ev.mood;
+  if(eventTimer) clearTimeout(eventTimer);
+  if(ev.ms > 0) eventTimer = setTimeout(() => { mood = "neutral"; draw(); }, ev.ms);
+  status("событие: " + ev.note, "ok");
+  draw();
+}
+
+// ---------- глаза ----------
+const EYE = { lx:118, rx:242, y:176, r:62, pupil:26 };
+let gaze = { x:0, y:0, tx:0, ty:0 }, nextGaze = 0;
+let eyesBlink = 0, eyesNextBlink = 0;
+
+function eyesTick(now){
+  if(mood === "idea" || mood === "thinking"){ gaze.tx = 0.7; gaze.ty = -0.85; }
+  else if(now > nextGaze){ gaze.tx = (Math.random()-0.5)*1.5; gaze.ty = (Math.random()-0.5)*1.1; nextGaze = now + 900 + Math.random()*2200; }
+  gaze.x += (gaze.tx - gaze.x)*0.12; gaze.y += (gaze.ty - gaze.y)*0.12;
+
+  if(now > eyesNextBlink){
+    eyesBlink = 1;
+    eyesNextBlink = now + (mood==="alert" ? 1200 : mood==="attentive" ? 3000 : 2400 + Math.random()*3200);
+  }
+  if(window.__forceBlink) eyesBlink = 1;
+  if(eyesBlink > 0) eyesBlink = Math.max(0, eyesBlink - 0.08);
+}
+
+function drawEyes(now){
+  eyesTick(now);
+  const t = now/1000;
+  const m = mood;
+
+  // то же небо, что на погоде, но приглушённое — чтобы глаза читались
+  drawSkyBackground(t, 0.5);
+  const g = ctx.createRadialGradient(180*S,176*S,30*S,180*S,176*S,205*S);
+  g.addColorStop(0,"rgba(10,14,22,0.55)"); g.addColorStop(1,"rgba(10,14,22,0.15)");
+  ctx.fillStyle=g; ctx.fillRect(0,0,360*S,360*S);
+
+  let openY = 1, pupilScale = 1, browTilt = 0;
+  if(m==="sleepy") openY = 0.4;
+  if(m==="happy" || m==="laugh") openY = 0.78;
+  if(m==="surprised" || m==="open"){ pupilScale = 0.72; }
+  if(m==="thinking") browTilt = -0.12;
+  if(m==="angry") browTilt = 0.22;
+  if(m==="alert"){ pupilScale = 0.8; browTilt = 0.24; }
+  if(m==="sad") browTilt = -0.18;
+  if(eyesBlink > 0) openY = Math.max(0.03, 1 - eyesBlink);
+
+  const dizzyNow = (now < dizzyUntil || m === "dizzy");
+  const wobX = dizzyNow ? Math.cos(t * 6.5) * 7 : 0;
+  const wobY = dizzyNow ? Math.sin(t * 6.5) * 5 : 0;
+
+  const arcLeft = (m==="happy" || m==="laugh" || m==="wink");
+  const arcRight = (m==="happy" || m==="laugh");
+
+  [[EYE.lx, arcLeft],[EYE.rx, arcRight]].forEach(([cx0, arc]) => {
+    const cx = cx0 + wobX;
+    let cy = EYE.y + Math.sin(t*1.4 + cx0)*2.5 + wobY;
+    if(m==="laugh") cy += Math.sin(t*26)*1.6;
+    if(m==="idea") cy -= 5;
+    const rx = EYE.r, ry = EYE.r*openY;
+
+    if(arc){
+      ctx.strokeStyle="#eef6ff"; ctx.lineWidth=9*S; ctx.lineCap="round";
+      ctx.beginPath(); ctx.arc(cx*S,(cy+22)*S,(rx*0.72)*S,1.15*Math.PI,1.85*Math.PI); ctx.stroke();
+      return;
+    }
+    if(openY < 0.22){
+      ctx.strokeStyle="#e8f1ff"; ctx.lineWidth=6*S; ctx.lineCap="round";
+      ctx.beginPath(); ctx.arc(cx*S,(cy-4)*S,(rx*0.82)*S,0.18*Math.PI,0.82*Math.PI); ctx.stroke();
+      return;
+    }
+
+    ctx.beginPath(); ctx.fillStyle="#f4f8ff"; ctx.ellipse(cx*S,cy*S,rx*S,ry*S,0,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle="rgba(20,30,50,0.85)"; ctx.lineWidth=3*S; ctx.stroke();
+
+    if(openY > 0.25){
+      const px = cx + gaze.x*rx*0.42, py = cy + gaze.y*ry*0.45, pr = EYE.pupil*pupilScale;
+      if(m==="love"){
+        ctx.fillStyle="#ef6b6b"; ctx.font=(pr*2.1*S)+"px serif"; ctx.textAlign="center";
+        ctx.fillText("♥", px*S, (py+pr*0.35)*S);
+      } else {
+        const pg = ctx.createRadialGradient(px*S,py*S,2*S,px*S,py*S,pr*S);
+        pg.addColorStop(0,"#2b3d5c"); pg.addColorStop(0.75,"#16223a"); pg.addColorStop(1,"#0d1626");
+        ctx.fillStyle=pg; ctx.beginPath(); ctx.arc(px*S,py*S,pr*S,0,Math.PI*2); ctx.fill();
+        ctx.fillStyle="rgba(255,255,255,0.9)"; ctx.beginPath(); ctx.arc((px-pr*0.32)*S,(py-pr*0.36)*S,pr*0.26*S,0,Math.PI*2); ctx.fill();
+        ctx.fillStyle="rgba(255,255,255,0.45)"; ctx.beginPath(); ctx.arc((px+pr*0.34)*S,(py+pr*0.3)*S,pr*0.12*S,0,Math.PI*2); ctx.fill();
+      }
+    }
+
+    if(browTilt !== 0){
+      ctx.strokeStyle="#8fd0ff"; ctx.lineWidth=6*S; ctx.lineCap="round";
+      const dir = cx < 180 ? 1 : -1;
+      ctx.beginPath();
+      ctx.moveTo((cx-46)*S,(cy-EYE.r-16-browTilt*20*dir)*S);
+      ctx.quadraticCurveTo(cx*S,(cy-EYE.r-30)*S,(cx+46)*S,(cy-EYE.r-16+browTilt*20*dir)*S);
+      ctx.stroke();
+    }
+  });
+
+  // --- эффекты ---
+  if(m==="idea"){
+    const flick = 0.75 + Math.sin(t*7)*0.25;
+    ctx.strokeStyle="rgba(255,214,90,"+(0.5*flick)+")"; ctx.lineWidth=3*S;
+    for(let i=0;i<8;i++){ const a=i/8*Math.PI*2+t*0.6;
+      ctx.beginPath(); ctx.moveTo((180+Math.cos(a)*40)*S,(58+Math.sin(a)*40)*S); ctx.lineTo((180+Math.cos(a)*54)*S,(58+Math.sin(a)*54)*S); ctx.stroke(); }
+    const bg=ctx.createRadialGradient(180*S,58*S,2*S,180*S,58*S,26*S);
+    bg.addColorStop(0,"rgba(255,255,200,"+flick+")"); bg.addColorStop(0.7,"rgba(255,206,80,"+(0.9*flick)+")"); bg.addColorStop(1,"rgba(255,170,40,0.85)");
+    ctx.fillStyle=bg; ctx.beginPath(); ctx.arc(180*S,58*S,21*S,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle="rgba(120,90,20,0.8)"; ctx.lineWidth=2.5*S; ctx.stroke();
+    rr(168,77,24,9,3,"#b9c3d1"); rr(171,86,18,7,3,"#8b95a4");
+  }
+  if(m==="laugh"){
+    ctx.fillStyle="#9fd0ff"; ctx.font="700 "+(22*S)+"px 'Segoe UI',sans-serif"; ctx.textAlign="center";
+    ctx.fillText("ха-ха",180*S,(56+Math.sin(t*10)*2)*S);
+    [118,242].forEach((cx,i)=>{ ctx.fillStyle="#6fb3ff"; const dy=(t*40+i*14)%42;
+      ctx.beginPath(); ctx.ellipse((cx+36)*S,(190+dy)*S,4*S,6*S,0,0,Math.PI*2); ctx.fill(); });
+    for(let i=0;i<6;i++){ const a=t*5+i*1.05; ctx.fillStyle=i%2?"#f5c451":"#5ac888";
+      ctx.beginPath(); ctx.arc((180+Math.cos(a)*140)*S,(176+Math.sin(a)*90)*S,2.6*S,0,Math.PI*2); ctx.fill(); }
+  }
+  if(m==="happy"){
+    for(let i=0;i<5;i++){ const a=t*1.6+i*1.26; ctx.fillStyle=i%2?"#f5c451":"#5ac888";
+      ctx.beginPath(); ctx.arc((180+Math.cos(a)*130)*S,(176+Math.sin(a)*78)*S,2.4*S,0,Math.PI*2); ctx.fill(); }
+  }
+  if(m==="attentive"){
+    ctx.strokeStyle="rgba(60,140,255,0.45)"; ctx.lineWidth=2*S;
+    [0.36,0.5,0.64].forEach((k,i)=>{ ctx.beginPath();
+      ctx.arc(180*S,176*S,(112+i*20)*S,Math.PI*(0.14+Math.sin(t*2)*0.03),Math.PI*(0.86-Math.sin(t*2)*0.03)); ctx.stroke(); });
+  }
+  if(m==="thinking"){
+    ctx.fillStyle="#9fb4cc"; ctx.font="600 "+(20*S)+"px 'Segoe UI',sans-serif"; ctx.textAlign="center";
+    ctx.fillText("?",(300)*S,(96+Math.sin(t*2)*3)*S);
+  }
+  if(m==="surprised"){
+    ctx.fillStyle="#f5c451"; ctx.font="700 "+(30*S)+"px 'Segoe UI',sans-serif"; ctx.textAlign="center";
+    ctx.fillText("!",(306)*S,(96+Math.sin(t*8)*3)*S);
+  }
+  if(m==="sleepy"){
+    ctx.fillStyle="#9fb4cc"; ctx.font="600 "+(16*S)+"px 'Segoe UI',sans-serif"; ctx.textAlign="center";
+    ctx.fillText("Z",(308)*S,(110-(t*12%26))*S);
+  }
+  if(m==="sad"){
+    ctx.fillStyle="#6fb3ff"; ctx.beginPath();
+    ctx.ellipse(84*S,(200+(t*22%34))*S,4*S,6*S,0,0,Math.PI*2); ctx.fill();
+  }
+  if(m==="alert"){
+    ctx.strokeStyle="#ef6b6b"; ctx.lineWidth=3*S;
+    for(let i=0;i<3;i++){ const a=-0.7+i*0.7;
+      ctx.beginPath(); ctx.moveTo((254+Math.cos(a)*15)*S,(96+Math.sin(a)*15)*S);
+      ctx.lineTo((254+Math.cos(a)*28)*S,(96+Math.sin(a)*28)*S); ctx.stroke(); }
+  }
+
+  if (dizzyNow) {
+    for (let i = 0; i < 3; i++) {
+      const a = t * 4 + i * (Math.PI * 2 / 3);
+      text("★", 180 + Math.cos(a) * 96, 74 + Math.sin(a) * 22, 13,
+           i === 0 ? "#f5c451" : i === 1 ? "#8fd0ff" : "#5ac888");
+    }
+  }
+
+  // приветствие
+  if(greetForce || greetUntil > now){
+    ctx.textAlign="center";
+    ctx.fillStyle="#eaf3ff"; ctx.font="600 "+(22*S)+"px 'Segoe UI',sans-serif";
+    ctx.fillText("Привет, меня зовут Хоми",180*S,266*S);
+    ctx.fillStyle="#9fb4cc"; ctx.font="400 "+(15*S)+"px 'Segoe UI',sans-serif";
+    ctx.fillText("я твой помощник",180*S,294*S);
+  } else {
+    text("свайп ↓ настройки · нажми на глаза",180,316,10,C.dim);
+  }
+}
+
+
+// ---------- заряд батареи ----------
+let battery = 87;
+function drawBattery(){
+  const w = 26, h = 13, x = 180 - w/2, y = 10;
+  ctx.strokeStyle = battery > 20 ? "#9fb4cc" : "#ef6b6b";
+  ctx.lineWidth = 1.6 * S;
+  ctx.beginPath(); ctx.roundRect(x*S, y*S, w*S, h*S, 3*S); ctx.stroke();
+  rr(x + w + 1, y + 3, 2.5, h - 6, 1, battery > 20 ? "#9fb4cc" : "#ef6b6b");
+  const fill = Math.max(0, Math.min(1, battery / 100));
+  ctx.fillStyle = battery > 40 ? "#4ec98a" : battery > 20 ? "#f5c451" : "#ef6b6b";
+  ctx.beginPath(); ctx.roundRect((x+2)*S, (y+2)*S, (w-4)*fill*S, (h-4)*S, 2*S); ctx.fill();
+  text(Math.round(battery) + "%", 180 + w/2 + 6, y + h/2 + 0.5, 9, "#9fb4cc", "left");
+}
+
+// ---------- экран HA ----------
+const SECTIONS = [
+  { dom:"light", title:"СВЕТ" }, { dom:"media_player", title:"МЕДИА" },
+  { dom:"climate", title:"КЛИМАТ" }, { dom:"switch", title:"РОЗЕТКИ" },
+  { dom:"fan", title:"ВЕНТИЛЯЦИЯ" }, { dom:"cover", title:"ШТОРЫ" },
+  { dom:"lock", title:"ЗАМКИ" }, { dom:"sensor", title:"ДАТЧИКИ" },
+  { dom:"binary_sensor", title:"ДАТЧИКИ" },
+];
+let haScroll = 0, haItems = [];
+let detail = null;              // {kind:"media"|"climate", eid}
+const covers = {};              // eid -> Image
+const attrs = {};               // eid -> attributes
+
+const DOM_ICON = { light:"💡", media_player:"📺", climate:"❄", switch:"🔌", fan:"🌀", cover:"🪟", lock:"🔒", sensor:"📊", binary_sensor:"📊" };
+
+function shortName(eid){
+  let n = nameOf[eid] || eid.split(".")[1].replace(/_/g," ");
+  n = n.replace(/^ИК пульт с датчиком\s*/i, "");
+  n = n.replace(/\s*Switch\s*\d+$/i, "");
+  n = n.replace(/\s*switch\s*\d+$/i, "");
+  n = n.trim() || eid.split(".")[1].replace(/_/g," ");
+  return n.length > 20 ? n.slice(0,19)+"…" : n;
+}
+
+const STATE_RU = { on:"вкл", off:"выкл", playing:"играет", paused:"пауза", idle:"простой", standby:"ожидание",
+                   unavailable:"нет связи", unknown:"—", heat:"нагрев", cool:"охлажд", auto:"авто", dry:"сушка",
+                   fan_only:"вент.", open:"открыто", closed:"закрыто", locked:"замок", unlocked:"открыт",
+                   home:"дома", not_home:"нет", online:"в сети" };
+
+function ruState(st){
+  if (st === undefined || st === null) return "—";
+  if (STATE_RU[st]) return STATE_RU[st];
+  const num = parseFloat(st);
+  if (!isNaN(num)) return st;
+  return st;
+}
+
+function drawHA(){
+  const rs = rooms();
+  topBar(haRoom >= 0, true);
+  if(haRoom < 0) text("КОМНАТЫ", 180, 40, 12, C.grey);
+
+  if(!registryReady){ text("загружаю комнаты…", 180, 176, 12, C.grey); return; }
+  if(!rs.length){ text("комнаты не найдены", 180, 176, 12, C.grey); return; }
+
+  if(haRoom < 0){
+    const maxRows = 5;
+    const from = Math.max(0, Math.min(Math.round(haScroll/50), rs.length - maxRows));
+    rs.slice(from, from+maxRows).forEach((r,i) => {
+      const y = 60 + i*50;
+      const on = r.ents.filter(e => ["on","playing","heat","cool","open","unlocked"].includes(state.lights[e])).length;
+      rr(22,y,316,42,15,C.card);
+      text(r.name, 42, y+21, 14, C.white, "left");
+      if(on) text(on+" вкл", 268, y+21, 11, C.blue, "right");
+      text("›", 304, y+21, 16, C.dim, "right");
+    });
+    if(rs.length > maxRows) text((from+1)+"–"+Math.min(rs.length, from+maxRows)+" из "+rs.length, 180, 322, 10, C.dim);
+    return;
+  }
+
+  const room = rs[haRoom];
+  text(room.name, 180, 40, 14, C.white);
+
+  haItems = [];
+  SECTIONS.forEach(sec => {
+    const ents = room.ents.filter(e => e.startsWith(sec.dom+"."));
+    if(!ents.length) return;
+    haItems.push({ header: sec.title });
+    ents.sort().forEach(e => haItems.push({ eid: e }));
+  });
+
+  const rowH = 34, headH = 20;
+  let y = 48 - haScroll;
+  haItems.forEach(item => {
+    if(item.header){ if(y > 14 && y < 305) text(item.header, 24, y+8, 10, C.grey, "left"); y += headH; return; }
+    if(y > 14 && y < 312){
+      const eid = item.eid, st = state.lights[eid] || "?";
+      const on = ["on","playing","heat","cool","open","unlocked"].includes(st);
+      const actionable = SERVICE_READY.includes(eid.split(".")[0]);
+      rr(20,y,320,rowH,13, on ? C.on : C.card);
+      const icon = DOM_ICON[eid.split(".")[0]] || "";
+      text(icon + " " + shortName(eid), 34, y+rowH/2, 12, actionable ? C.white : C.grey, "left");
+      let val = ruState(st);
+      if(val.length > 10) val = val.slice(0,9)+"…";
+      text(val, 326, y+rowH/2, 10, on ? C.blue : C.grey, "right");
+    }
+    y += rowH + 4;
+  });
+
+  const total = y + haScroll - 48;
+  if(total > 262){
+    const barH = Math.max(20, 252*252/total);
+    const barY = 50 + (252-barH) * (haScroll/Math.max(1, total-262));
+    rr(352, barY, 3, barH, 1.5, "rgba(120,140,170,0.35)");
+  }
+}
+
+function haTap(x,y){
+  const rs = rooms();
+  if(haRoom < 0){
+    const maxRows = 5;
+    const from = Math.max(0, Math.min(Math.round(haScroll/50), rs.length - maxRows));
+    for(let i=0;i<maxRows;i++){
+      const yy = 60 + i*50;
+      if(y >= yy && y <= yy+42){
+        const idx = from + i;
+        if(idx < rs.length){ history.push({page:pi, room:-1}); haRoom = idx; haScroll = 0; draw(); }
+        return;
+      }
+    }
+    return;
+  }
+  const rowH = 34, headH = 20;
+  let yy = 48 - haScroll;
+  for(const item of haItems){
+    if(item.header){ yy += headH; continue; }
+    if(y >= yy && y <= yy+rowH){
+      const dom = item.eid.split(".")[0];
+      if(dom === "media_player" || dom === "climate"){
+        detail = { kind: dom === "climate" ? "climate" : "media", eid: item.eid };
+        draw();
+      } else {
+        callEntity(item.eid);
+      }
+      return;
+    }
+    yy += rowH + 4;
+  }
+}
+
+// ---------- экран плеера / пульта ТВ ----------
+function drawMediaDetail(){
+  const eid = detail.eid;
+  const a = attrs[eid] || {};
+  const st = state.lights[eid] || "?";
+  const isStation = eid.includes("yandex_station");
+
+  circle(72,58,18,"#232833"); text("←",72,58,17,C.white);
+  text((nameOf[eid] || "Медиа").slice(0,22), 180, 30, 13, C.grey);
+
+  if (isStation) {
+    const img = covers[eid];
+    if (img && img.complete && img.naturalWidth) {
+      ctx.save();
+      ctx.beginPath(); ctx.arc(180*S, 116*S, 54*S, 0, Math.PI*2); ctx.clip();
+      ctx.drawImage(img, 126*S, 62*S, 108*S, 108*S);
+      ctx.restore();
+      ctx.strokeStyle="rgba(255,255,255,0.15)"; ctx.lineWidth=2*S;
+      ctx.beginPath(); ctx.arc(180*S,116*S,54*S,0,Math.PI*2); ctx.stroke();
+    } else {
+      circle(180,116,54,C.card);
+      text("♪", 180, 116, 30, C.grey);
+    }
+    const title = a.media_title || "ничего не играет";
+    const artist = a.media_artist || "";
+    text(title.length > 26 ? title.slice(0,25)+"…" : title, 180, 188, 15, C.white);
+    if (artist) text(artist.length > 26 ? artist.slice(0,25)+"…" : artist, 180, 210, 12, C.grey);
+
+    circle(120, 254, 22, C.card); text("⏮", 120, 254, 16, C.white);
+    circle(180, 254, 26, C.on); text(st === "playing" ? "⏸" : "▶", 180, 254, 18, C.blue);
+    circle(240, 254, 22, C.card); text("⏭", 240, 254, 16, C.white);
+
+    rr(50, 292, 100, 34, 17, C.card); text("тише", 100, 309, 12, C.grey);
+    rr(210, 292, 100, 34, 17, C.card); text("громче", 260, 309, 12, C.grey);
+    return;
+  }
+
+  // ---- телевизор: пульт ----
+  text(st === "off" ? "выключен" : (st === "idle" ? "включён" : st), 180, 80, 14, st === "off" ? C.grey : C.green);
+
+  circle(180, 120, 26, st === "off" ? C.card : C.on);
+  // иконка питания рисуется вручную (символ ⏻ есть не во всех шрифтах)
+  ctx.strokeStyle = st === "off" ? C.grey : C.blue;
+  ctx.lineWidth = 3 * S;
+  ctx.beginPath();
+  ctx.arc(180 * S, 120 * S, 11 * S, -Math.PI * 0.35, Math.PI * 1.35);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(180 * S, 106 * S);
+  ctx.lineTo(180 * S, 120 * S);
+  ctx.stroke();
+
+  rr(48, 160, 96, 38, 18, C.card); text("тише", 96, 179, 12, C.white);
+  rr(216, 160, 96, 38, 18, C.card); text("громче", 264, 179, 12, C.white);
+  rr(120, 206, 120, 34, 17, C.card); text("без звука", 180, 223, 11, C.grey);
+
+  const sources = (a.source_list || []).slice(0, 4);
+  text("ИСТОЧНИК", 180, 254, 10, C.grey);
+  sources.forEach((src, i) => {
+    const x = 22 + i * 80;
+    rr(x, 266, 74, 38, 15, a.source === src ? C.on : C.card);
+    text(src, x + 37, 285, 11, a.source === src ? C.blue : C.white);
+  });
+}
+
+// ---------- экран кондиционера ----------
+function drawClimateDetail(){
+  const eid = detail.eid;
+  const a = attrs[eid] || {};
+  const st = state.lights[eid] || "off";
+  const target = a.temperature ?? 16;
+  const modes = a.hvac_modes || [];
+  const fanModes = a.fan_modes || [];
+
+  circle(72,58,18,"#232833"); text("←",72,58,17,C.white);
+  text((nameOf[eid] || "Климат").slice(0,22), 180, 40, 13, C.grey);
+
+  const MODE_RU = { cool:"холод", heat:"тепло", fan_only:"вент", dry:"сушка", auto:"авто", off:"выкл" };
+  text(MODE_RU[st] || st, 180, 64, 12, st === "off" ? C.grey : C.green);
+
+  text(target + "°", 180, 126, 58, C.white, "center", "300");
+  circle(96, 126, 22, C.card); text("−", 96, 126, 20, C.white);
+  circle(264, 126, 22, C.card); text("+", 264, 126, 20, C.white);
+
+  text("РЕЖИМ", 180, 178, 10, C.grey);
+  modes.slice(0, 6).forEach((m, i) => {
+    const x = 14 + i * 56;
+    rr(x, 190, 50, 30, 13, st === m ? C.on : C.card);
+    text(MODE_RU[m] || m, x + 25, 205, 10, st === m ? C.blue : C.grey);
+  });
+
+  if (fanModes.length) {
+    text("ОБДУВ", 180, 238, 10, C.grey);
+    const FAN_RU = { auto:"авто", low:"низк", medium:"сред", high:"выс" };
+    fanModes.slice(0, 4).forEach((f, i) => {
+      const x = 30 + i * 76;
+      rr(x, 250, 70, 30, 13, a.fan_mode === f ? C.on : C.card);
+      text(FAN_RU[f] || f, x + 35, 265, 10, a.fan_mode === f ? C.blue : C.grey);
+    });
+  }
+}
+
+// ---------- прочие экраны ----------
+function cloud(x, y, s, alpha, tint) {
+  ctx.fillStyle = "rgba(" + tint + "," + alpha + ")";
+  ctx.beginPath();
+  ctx.arc(x*S, y*S, 22*s*S, Math.PI, 0);
+  ctx.arc((x + 26*s)*S, (y - 8*s)*S, 28*s*S, Math.PI, 0);
+  ctx.arc((x + 58*s)*S, y*S, 20*s*S, Math.PI, 0);
+  ctx.closePath();
+  ctx.fill();
+}
+
+let phaseOverride = null;
+function isNight(){ return dayPhase() === "night"; }
+
+function bumpSleep(amount){
+  const k = isNight() ? amount * 1.6 : amount * 0.4;
+  sleepiness = Math.min(1, sleepiness + k);
+  lastNightUse = performance.now();
+  if(sleepiness > 0.75 && mood === "neutral") mood = "sleepy";
+}
+
+function decaySleep(now){
+  if(now - lastNightUse > 15000){
+    sleepiness = Math.max(0, sleepiness - 0.02);
+    if(sleepiness <= 0.2 && mood === "sleepy") mood = "neutral";
+  }
+}
+
+function dayPhase() {
+  if (phaseOverride) return phaseOverride;
+  const hour = new Date().getHours() + new Date().getMinutes() / 60;
+  if (hour >= 6 && hour < 11) return "morning";
+  if (hour >= 11 && hour < 17) return "day";
+  if (hour >= 17 && hour < 21) return "evening";
+  return "night";
+}
+
+const SKY = {
+  morning: ["#1d3557", "#0d1622", "#ffd9a0", "225,236,250"],
+  day:     ["#1b3a63", "#0e1622", "#ffd76a", "235,244,255"],
+  evening: ["#3a2340", "#120e16", "#ff9d5c", "205,190,215"],
+  night:   ["#060a12", "#080c14", "#d8e6ff", "150,165,195"],
+};
+
+// общее небо: используется и на экране погоды, и фоном у Хоми
+function drawSkyBackground(t, dim){
+  const w = state.weather || "cloudy";
+  const phase = dayPhase();
+  const sky = SKY[phase];
+  const prevAlpha = ctx.globalAlpha;
+  ctx.globalAlpha = dim;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, 360*S);
+  grad.addColorStop(0, sky[0]); grad.addColorStop(1, sky[1]);
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, 360*S, 360*S);
+
+  const rainy = ["rainy", "pouring", "lightning-rainy"].includes(w);
+  const snowy = ["snowy", "snowy-rainy"].includes(w);
+  const clear = ["clear", "sunny"].includes(w);
+  const foggy = w === "fog";
+  const storm = w === "lightning" || w === "lightning-rainy";
+  const isDay = phase === "day" || phase === "morning";
+
+  if (!isDay && !rainy && !snowy) {
+    for (let i = 0; i < 26; i++) {
+      const x = (i * 53 + 17) % 350 + 5;
+      const y = (i * 37 + 11) % 150 + 70;
+      const tw = 0.35 + Math.abs(Math.sin(t * 1.6 + i)) * 0.65;
+      circle(x, y, (i % 3 === 0 ? 1.6 : 1.0), "rgba(230,240,255," + tw + ")");
+    }
+  }
+
+  if (clear || ["partlycloudy","partly_cloudy"].includes(w)) {
+    const cx = clear ? 180 : 236, cy = 138;
+    if (isDay) {
+      const pulse = 1 + Math.sin(t*2)*0.04;
+      const g2 = ctx.createRadialGradient(cx*S, cy*S, 6*S, cx*S, cy*S, 54*S*pulse);
+      g2.addColorStop(0, "rgba(255,240,190,0.95)");
+      g2.addColorStop(0.55, phase === "evening" ? "rgba(255,150,80,0.5)" : "rgba(255,200,90,0.5)");
+      g2.addColorStop(1, "rgba(255,170,40,0)");
+      ctx.fillStyle = g2; ctx.beginPath(); ctx.arc(cx*S, cy*S, 54*S*pulse, 0, Math.PI*2); ctx.fill();
+      ctx.strokeStyle = phase === "evening" ? "rgba(255,180,120,0.6)" : "rgba(255,225,150,0.65)";
+      ctx.lineWidth = 2.2*S;
+      for (let i = 0; i < 8; i++) {
+        const a = i/8*Math.PI*2 + t*0.35;
+        ctx.beginPath();
+        ctx.moveTo((cx + Math.cos(a)*30)*S, (cy + Math.sin(a)*30)*S);
+        ctx.lineTo((cx + Math.cos(a)*42)*S, (cy + Math.sin(a)*42)*S);
+        ctx.stroke();
+      }
+      circle(cx, cy, 23, phase === "evening" ? "#ffb066" : "#ffd76a");
+      circle(cx - 6, cy - 6, 8, "rgba(255,250,220,0.7)");
+    } else {
+      circle(cx, cy, 24, "#e7eeff");
+      circle(cx + 9, cy - 7, 20, sky[0]);
+      const halo = ctx.createRadialGradient(cx*S, cy*S, 10*S, cx*S, cy*S, 46*S);
+      halo.addColorStop(0, "rgba(200,220,255,0.18)"); halo.addColorStop(1, "rgba(200,220,255,0)");
+      ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(cx*S, cy*S, 46*S, 0, Math.PI*2); ctx.fill();
+    }
+  }
+
+  if (!clear && [-140 + ((t * 12) % 420), 0, 0][0] !== undefined) {
+    const drift = (t * 12) % 420;
+    cloud(-140 + drift, 158, 1.0, 0.8, sky[3]);
+    cloud(-140 + ((drift + 210) % 420), 136, 0.8, 0.6, sky[3]);
+    cloud(-140 + ((drift + 320) % 420), 176, 0.6, 0.5, sky[3]);
+  }
+
+  if (!clear && isDay) {
+    const glow = ctx.createRadialGradient(240*S, 96*S, 8*S, 240*S, 96*S, 90*S);
+    glow.addColorStop(0, "rgba(255,225,150,0.28)"); glow.addColorStop(1, "rgba(255,225,150,0)");
+    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(240*S, 96*S, 90*S, 0, Math.PI*2); ctx.fill();
+  }
+
+  if (storm) {
+    const flash = Math.max(0, Math.sin(t * 3.1) - 0.93) * 12;
+    if (flash > 0) { ctx.fillStyle = "rgba(255,255,240," + Math.min(0.45, flash) + ")"; ctx.fillRect(0,0,360*S,360*S); }
+  }
+
+  if (rainy) {
+    ctx.strokeStyle = isDay ? "rgba(170,205,255,0.7)" : "rgba(140,180,235,0.55)"; ctx.lineWidth = 1.6*S;
+    for (let i = 0; i < 26; i++) {
+      const x = (i * 37 + (t * 60) % 40) % 360;
+      const y = ((i * 53 + t * 220) % 300) + 70;
+      ctx.beginPath(); ctx.moveTo(x*S, y*S); ctx.lineTo((x - 3)*S, (y + 12)*S); ctx.stroke();
+    }
+  }
+  if (snowy) {
+    for (let i = 0; i < 26; i++) {
+      const x = (i * 41 + Math.sin(t * 0.8 + i) * 18) % 360;
+      const y = ((i * 47 + t * 55) % 300) + 70;
+      circle(x, y, 1.8 + (i % 3) * 0.7, "rgba(235,244,255,0.85)");
+    }
+  }
+  if (foggy) {
+    for (let i = 0; i < 4; i++) {
+      const y = 130 + i * 34 + Math.sin(t * 0.6 + i) * 6;
+      const x = ((t * 16 + i * 90) % 460) - 60;
+      ctx.fillStyle = "rgba(205,220,238," + (0.10 + i * 0.03) + ")";
+      ctx.beginPath(); ctx.ellipse(x*S, y*S, 120*S, 16*S, 0, 0, Math.PI*2); ctx.fill();
+    }
+  }
+
+  ctx.globalAlpha = prevAlpha;
+}
+
+function drawWeather(){
+  const t = performance.now() / 1000;
+  const w = state.weather || "cloudy";
+  topBar();
+  drawSkyBackground(t, 1.0);
+
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  const days = ["вс","пн","вт","ср","чт","пт","сб"];
+  const months = ["янв","фев","мар","апр","мая","июн","июл","авг","сен","окт","ноя","дек"];
+
+  ctx.shadowColor = "rgba(0,0,0,0.65)";
+  ctx.shadowBlur = 8 * S;
+  text(hh + ":" + mm, 180, 74, 34, "#ffffff", "center", "300");
+  text(days[now.getDay()] + ", " + now.getDate() + " " + months[now.getMonth()], 180, 104, 11, "rgba(235,240,250,0.85)");
+  ctx.shadowBlur = 0;
+
+  rr(30, 236, 300, 84, 22, "rgba(8,11,16,0.66)");
+  const map = { clear:"ясно", sunny:"ясно", cloudy:"облачно", partlycloudy:"переменная облачность",
+                rainy:"дождь", pouring:"ливень", snowy:"снег", "snowy-rainy":"снег с дождём",
+                fog:"туман", lightning:"гроза", "lightning-rainy":"гроза с дождём", hail:"град", windy:"ветер" };
+  text((state.t_street ?? "—") + "°", 116, 278, 46, C.white, "center", "300");
+  text(map[w] || w, 232, 262, 13, C.grey);
+  text("зал " + (state.temps.t_zal ?? "—") + "°, сп. " + (state.temps.t_spal ?? "—") + "°", 232, 288, 11, C.grey);
+}
+
+function drawAstana(){
+  topBar();
+  text("АСТАНА", 180, 40, 12, C.grey);
+  const now = new Date();
+  text(String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0"), 180, 152, 66, C.white, "center", "300");
+  text("время в Астане", 180, 210, 13, C.grey);
+  rr(56,240,248,38,16,C.card);
+  text("UTC+5 · Казахстан", 180, 259, 12, C.grey);
+}
+
+function drawUsd(){
+  topBar();
+  text("КУРС ДОЛЛАРА · НБ РК", 180, 40, 12, C.grey);
+  text(state.usd ? state.usd.toFixed(2) : "—", 180, 140, 60, C.white, "center", "300");
+  text("тенге за 1 $", 180, 194, 13, C.grey);
+  if(state.usdChange !== null && state.usdChange !== undefined){
+    const up = state.usdChange > 0;
+    text((up?"+":"")+state.usdChange.toFixed(2)+" за день", 180, 222, 12, up ? C.red : C.green);
+  }
+  rr(60,244,240,36,16,C.card);
+  text(state.usdDate || "нет данных", 180, 262, 11, C.grey);
+}
+
+let aiState = "idle";       // idle | listening | thinking | answer
+let aiAnswer = "";
+let aiTimer = null;
+
+function drawAI(){
+  topBar();
+  const t = performance.now() / 1000;
+  text("DEEPSEEK", 180, 40, 12, C.grey);
+
+  if (aiState === "answer") {
+    rr(26, 52, 308, 156, 20, C.card);
+    const lines = wrap(aiAnswer, 30);
+    lines.slice(0, 6).forEach((line, i) => text(line, 42, 74 + i * 20, 12, C.white, "left"));
+
+    circle(180, 250, 26, C.on);
+    text("🎤", 180, 250, 18, C.blue);
+    text("спросить ещё", 180, 290, 11, C.grey);
+    return;
+  }
+
+  text(aiState === "listening" ? "слушаю…" : aiState === "thinking" ? "думаю…" : "нажми и говори",
+       180, 84, 13, aiState === "idle" ? C.grey : C.blue);
+
+  const cy = 162;
+  if (aiState === "listening") {
+    for (let i = 0; i < 3; i++) {
+      const r = 46 + ((t * 40 + i * 18) % 54);
+      ctx.strokeStyle = "rgba(60,140,255," + (0.35 - i * 0.09) + ")";
+      ctx.lineWidth = 3 * S;
+      ctx.beginPath(); ctx.arc(180 * S, cy * S, r * S, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+  circle(180, cy, 40, aiState === "idle" ? C.card : C.on);
+  text("🎤", 180, cy, 24, aiState === "idle" ? C.grey : C.blue);
+
+  const prompts = ["какая погода?", "включи свет", "что поесть?"];
+  prompts.forEach((p, i) => {
+    rr(30, 222 + i * 32, 300, 27, 13, C.card);
+    text(p, 44, 235 + i * 32, 11, C.grey, "left");
+  });
+}
+
+function wrap(str, n) {
+  const words = str.split(" ");
+  const out = [];
+  let line = "";
+  words.forEach(w => {
+    if ((line + " " + w).trim().length > n) { out.push(line.trim()); line = w; }
+    else line += " " + w;
+  });
+  if (line.trim()) out.push(line.trim());
+  return out;
+}
+
+function aiTap(x, y) {
+  if (y < 56 && x < 110) { goBack(); return; }
+  if (y < 56 && x > 250) { goHome(); return; }
+
+  if (aiState === "answer") {
+    if (x > 140 && x < 220 && y > 214 && y < 286) { aiState = "idle"; aiAsk(); }
+    return;
+  }
+  if (aiState === "listening" || aiState === "thinking") return;
+  if (x > 120 && x < 240 && y > 100 && y < 220) { aiAsk(); return; }
+  const prompts = ["какая погода?", "включи свет", "что поесть?"];
+  prompts.forEach((p, i) => {
+    if (y >= 222 + i * 32 && y <= 249 + i * 32) aiAsk(p);
+  });
+}
+
+async function aiAsk(prompt) {
+  if (aiState === "listening" || aiState === "thinking") return;
+  aiState = "listening";
+  aiAnswer = "";
+  draw();
+  clearTimeout(aiTimer);
+  const question = prompt || "Привет, Хоми! Расскажи что-нибудь интересное про умный дом.";
+
+  aiTimer = setTimeout(async () => {
+    aiState = "thinking";
+    draw();
+    try {
+      const res = await api("/api/conversation/process", {
+        method: "POST",
+        body: JSON.stringify({ text: question, agent_id: "conversation.deepseek", language: "ru" }),
+      });
+      aiAnswer = (res.response && res.response.speech && res.response.speech.plain && res.response.speech.plain.speech) || "…";
+    } catch (e) {
+      aiAnswer = "Не получилось связаться с DeepSeek.";
+      status("DeepSeek: " + e.message, "err");
+    }
+    aiState = "answer";
+    draw();
+  }, 1200);
+}
+
+function drawAlarm(){
+  topBar();
+  text("БУДИЛЬНИК", 180, 40, 12, C.grey);
+  text("07:00", 180, 142, 60, C.white, "center", "300");
+  text("пн–пт", 180, 196, 13, C.grey);
+  rr(110,226,140,42,21,C.card);
+  text("выключен", 180, 247, 13, C.grey);
+  rr(60,284,100,32,16,C.card2); text("−", 110, 300, 15, C.white);
+  rr(200,284,100,32,16,C.card2); text("+", 250, 300, 15, C.white);
+}
+
+let calcExpr = "";
+function drawCalc(){
+  topBar();
+  text("КАЛЬКУЛЯТОР", 180, 40, 12, C.grey);
+  rr(24,72,312,50,18,C.card);
+  text(calcExpr || "0", 320, 97, 22, C.white, "right");
+  const keys = ["7","8","9","/","4","5","6","*","1","2","3","-","C","0",".","+"];
+  keys.forEach((k,i) => {
+    const col=i%4, row=Math.floor(i/4), x=24+col*78, y=130+row*46;
+    rr(x,y,70,40,14, k==="C" ? "#3a2226" : C.card);
+    text(k, x+35, y+20, 16, k==="C" ? C.red : C.white);
+  });
+}
+
+let timerLeft = 300, timerRun = false;
+let stopwatchMs = 0, stopwatchRun = false, stopwatchStart = 0;
+let timerMode = "timer";   // timer | stopwatch
+function drawTimer(){
+  topBar();
+  const t = performance.now();
+
+  if(timerMode === "stopwatch"){
+    const total = stopwatchMs + (stopwatchRun ? t - stopwatchStart : 0);
+    const cs = Math.floor(total % 1000 / 10);
+    const s = Math.floor(total / 1000) % 60;
+    const m = Math.floor(total / 60000);
+    text(String(m).padStart(2,"0") + ":" + String(s).padStart(2,"0") + "." + String(cs).padStart(2,"0"),
+         180, 118, 40, C.white, "center", "300");
+    text("СЕКУНДОМЕР", 180, 40, 12, C.grey);
+
+    rr(52, 200, 120, 46, 22, stopwatchRun ? C.on : C.card);
+    text(stopwatchRun ? "стоп" : "старт", 112, 223, 14, stopwatchRun ? C.blue : C.white);
+    rr(188, 200, 120, 46, 22, C.card);
+    text("сброс", 248, 223, 14, C.white);
+
+    rr(90, 288, 180, 32, 16, C.card2);
+    text("режим: таймер", 180, 304, 11, C.grey);
+    return;
+  }
+
+  text("ТАЙМЕР", 180, 34, 12, C.grey);
+  const m = Math.floor(timerLeft/60), s = timerLeft%60;
+  text(String(m).padStart(2,"0")+":"+String(s).padStart(2,"0"), 180, 134, 44, C.white, "center", "300");
+  ctx.strokeStyle=C.blue; ctx.lineWidth=6*S/1;
+  ctx.beginPath(); ctx.arc(180*S,134*S,70*S,-Math.PI/2,-Math.PI/2+Math.PI*2*(timerLeft/300)); ctx.stroke();
+
+  rr(52, 196, 120, 42, 21, C.card); text(timerRun ? "стоп" : "старт", 112, 217, 13, C.white);
+  rr(188, 196, 120, 42, 21, C.card); text("сброс", 248, 217, 13, C.white);
+
+  rr(56, 252, 100, 34, 17, C.card2); text("− 1 мин", 106, 269, 12, C.grey);
+  rr(204, 252, 100, 34, 17, C.card2); text("+ 1 мин", 254, 269, 12, C.grey);
+
+  rr(90, 296, 180, 28, 14, C.card2);
+  text("режим: секундомер", 180, 310, 10, C.grey);
+}
+
+// ---------- настройки ----------
+let wifiConnected = "Home-WiFi", wifiScanning = false, wifiNets = [];
+let btEnabled = true, btScanning = false, btDevices = [];
+
+function drawSettings(){
+  ctx.fillStyle="rgba(0,0,0,0.5)"; ctx.fillRect(0,0,360*S,360*S);
+  rr(0,0,360,306,0,"#12151b");
+  circle(180,24,3,C.grey);
+  text("НАСТРОЙКИ", 180, 48, 13, C.grey);
+
+  const rows = [
+    ["Wi-Fi", wifiConnected || "не подключено", -1, "wifi"],
+    ["Bluetooth", btEnabled ? "вкл" : "выкл", -1, "bt"],
+    ["Громкость", vol+"%", vol, null],
+    ["Яркость", bright+"%", bright, null],
+    ["Батарея", "87%", -1, null],
+  ];
+  let y = 66;
+  rows.forEach(([name,val,slider,key]) => {
+    rr(24,y,312, slider>=0 ? 46 : 36, 15, C.card);
+    text(name, 40, y+(slider>=0?16:18), 13, C.grey, "left");
+    text((key?"› ":"")+val, 320, y+(slider>=0?16:18), 12, key ? C.blue : C.white, "right");
+    if(slider>=0){ rr(40,y+30,280,6,3,C.card2); rr(40,y+30,280*slider/100,6,3,C.blue); }
+    y += slider>=0 ? 54 : 44;
+  });
+  text("свайп ↑ закрыть", 180, 292, 11, C.dim);
+}
+
+function drawWifi(){
+  ctx.fillStyle=C.bg; ctx.fillRect(0,0,360*S,360*S);
+  circle(72,58,18,"#232833"); text("←",72,58,17,C.white);
+  text("WI-FI", 180, 30, 12, C.grey);
+  text(wifiScanning ? "поиск сетей…" : "выберите сеть", 180, 92, 11, C.dim);
+  if(wifiScanning){
+    const r = 26 + Math.sin(performance.now()/200)*4;
+    ctx.strokeStyle=C.blue; ctx.lineWidth=5*S;
+    ctx.beginPath(); ctx.arc(180*S,180*S,r*S,0,Math.PI*1.4); ctx.stroke();
+    return;
+  }
+  wifiNets.slice(0,5).forEach((n,i) => {
+    const y = 112 + i*42, active = n.ssid === wifiConnected;
+    rr(24,y,312,38,14, active ? C.on : C.card);
+    text(n.ssid, 44, y+19, 13, C.white, "left");
+    if(active) text("подключено", 300, y+19, 10, C.blue, "right");
+    else text("•••".slice(0, n.signal), 300, y+19, 10, C.grey, "right");
+  });
+}
+
+function drawBt(){
+  ctx.fillStyle=C.bg; ctx.fillRect(0,0,360*S,360*S);
+  circle(72,58,18,"#232833"); text("←",72,58,17,C.white);
+  text("BLUETOOTH", 180, 30, 12, C.grey);
+  rr(24,86,312,42,15,C.card);
+  text("Bluetooth", 44, 107, 13, C.white, "left");
+  rr(260,94,56,26,13, btEnabled ? C.blue : C.card2);
+  circle(btEnabled ? 302 : 274, 107, 10, C.white);
+  if(!btEnabled){ text("выключен", 180, 160, 12, C.dim); return; }
+  text(btScanning ? "поиск устройств…" : "найденные устройства", 180, 146, 11, C.dim);
+  btDevices.slice(0,3).forEach((d,i) => {
+    const y = 162 + i*42;
+    rr(24,y,312,38,14,C.card);
+    text(d.name, 44, y+19, 13, C.white, "left");
+    text(d.rssi+" dBm", 300, y+19, 10, C.grey, "right");
+  });
+  rr(110,292,140,32,16,C.on); text("искать", 180, 308, 12, C.blue);
+}
+
+// ---------- главный рендер ----------
+function draw(){
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.fillStyle=C.bg; ctx.fillRect(0,0,720,720);
+  if(powerOff){ ctx.fillStyle="#000"; ctx.fillRect(0,0,720,720); text("выключен",180,170,14,"#2c323d"); return; }
+  if(screenOff){ ctx.fillStyle="#000"; ctx.fillRect(0,0,720,720); text("экран выключен",180,170,12,"#2c323d"); return; }
+
+  if(sub === "wifi"){ drawWifi(); return; }
+  if(sub === "bt"){ drawBt(); return; }
+
+  if(detail){
+    if(detail.kind === "media") drawMediaDetail();
+    else drawClimateDetail();
+    return;
+  }
+
+  const now = performance.now();
+  const pg = PAGES[pi];
+  if(pg === "pet") drawEyes(now);
+  if(pg === "ha") drawHA();
+  if(pg === "weather") drawWeather();
+  if(pg === "usd") drawUsd();
+  if(pg === "ai") drawAI();
+  if(pg === "alarm") drawAlarm();
+  if(pg === "calc") drawCalc();
+  if(pg === "timer") drawTimer();
+
+  const n = PAGES.length;
+  const start = (W - (n*30))/2 + 15;
+  for(let i=0;i<n;i++) circle(start+i*30, 336, i===pi?3.4:2.2, i===pi?C.blue:C.dim);
+  drawBattery();
+  if(settings) drawSettings();
+}
+
+// ---------- навигация ----------
+function goPage(name){
+  const idx = PAGES.indexOf(name);
+  if(idx < 0) return;
+  if(PAGES[pi] !== name) history.push({page:pi, room:haRoom});
+  pi = idx; haRoom = -1; haScroll = 0; settings = false; sub = null;
+  markActive(); draw();
+}
+function goBack(){
+  if(detail){ detail = null; draw(); return; }
+  if(sub){ sub = null; draw(); return; }
+  if(settings){ settings = false; draw(); return; }
+  if(haRoom >= 0){ haRoom = -1; haScroll = 0; draw(); return; }
+  if(history.length){ const h = history.pop(); pi = h.page; haRoom = h.room; }
+  else pi = 0;
+  markActive(); draw();
+}
+function goHome(){ pi = 0; haRoom = -1; haScroll = 0; settings = false; sub = null; mood = "neutral"; history = []; markActive(); draw(); }
+function openSettings(){ settings = true; sub = null; draw(); }
+function openWifi(){ sub = "wifi"; settings = false; scanWifi(); }
+function openBt(){ sub = "bt"; settings = false; if(btEnabled) scanBt(); draw(); }
+
+function scanWifi(){
+  wifiScanning = true; draw();
+  setTimeout(() => {
+    wifiScanning = false;
+    wifiNets = [
+      {ssid:"Home-WiFi", signal:3}, {ssid:"Neighbor-1", signal:3},
+      {ssid:"Neighbor-2", signal:2}, {ssid:"Neighbor-3", signal:1}, {ssid:"Neighbor-4", signal:2},
+    ];
+    draw();
+  }, 1500);
+}
+function scanBt(){
+  btScanning = true; draw();
+  setTimeout(() => {
+    btScanning = false;
+    btDevices = [{name:"iPhone", rssi:-48},{name:"Galaxy Buds", rssi:-62},{name:"Ноутбук ACER", rssi:-70}];
+    draw();
+  }, 1400);
+}
+
+// ---------- жесты ----------
+let downX = null, downY = null, downStartY = null, scrollFrom = null;
+canvas.addEventListener("pointerdown", (ev) => {
+  const r = canvas.getBoundingClientRect();
+  downX = (ev.clientX - r.left) / r.width * W;
+  downY = (ev.clientY - r.top) / r.height * W;
+  downStartY = downY;
+  scrollFrom = (PAGES[pi] === "ha") ? haScroll : null;
+});
+canvas.addEventListener("pointermove", (ev) => {
+  if(scrollFrom === null || downY === null) return;
+  const r = canvas.getBoundingClientRect();
+  const y = (ev.clientY - r.top) / r.height * W;
+  const dy = y - downY;
+  if(Math.abs(dy) > 6){ haScroll = Math.max(0, scrollFrom - dy*1.2); draw(); }
+});
+canvas.addEventListener("pointerup", (ev) => {
+  if(downX === null) return;
+  const r = canvas.getBoundingClientRect();
+  const x = (ev.clientX - r.left) / r.width * W;
+  const y = (ev.clientY - r.top) / r.height * W;
+  const dx = x - downX, dy = y - downY, ax = Math.abs(dx), ay = Math.abs(dy);
+  downX = null;
+
+  if(scrollFrom !== null && Math.abs(haScroll - scrollFrom) > 8){ scrollFrom = null; return; }
+  scrollFrom = null;
+
+  if(sub){
+    if(ax > 40 || ay > 40 || x < 100){ sub = null; draw(); }
+    return;
+  }
+  if(ay > 40 && ay > ax){
+    if(dy < 0 && downStartY > 250 && !settings && !sub && !detail){ goPage("weather"); return; }
+    if(dy > 0 && PAGES[pi] === "pet" && !settings){ settings = true; draw(); }
+    else if(dy < 0 && settings){ settings = false; draw(); }
+    return;
+  }
+  if(ax > 40 && ax > ay && !settings){
+    history.push({page:pi, room:haRoom});
+    pi = (pi + (dx < 0 ? 1 : PAGES.length-1)) % PAGES.length;
+    haRoom = -1; haScroll = 0;
+    markActive(); draw(); return;
+  }
+  handleTap(x, y);
+});
+
+function handleTap(x, y){
+  if(powerOff || screenOff) return;
+
+  if(detail){
+    const eid = detail.eid;
+    if(x < 110 && y < 90){ detail = null; draw(); return; }
+
+    if(detail.kind === "climate"){
+      const a = attrs[eid] || {};
+      const target = a.temperature ?? 16;
+      const modes = a.hvac_modes || [];
+      const fanModes = a.fan_modes || [];
+      if(y >= 96 && y <= 156){
+        if(x < 130) haService("climate","set_temperature",{entity_id:eid, temperature: Math.max(16, target-1)});
+        else if(x > 230) haService("climate","set_temperature",{entity_id:eid, temperature: Math.min(30, target+1)});
+        return;
+      }
+      if(y >= 190 && y <= 220){
+        modes.slice(0,6).forEach((m,i) => {
+          const bx = 14 + i*56;
+          if(x >= bx && x <= bx+50) haService("climate","set_hvac_mode",{entity_id:eid, hvac_mode:m});
+        });
+        return;
+      }
+      if(y >= 250 && y <= 280 && fanModes.length){
+        fanModes.slice(0,4).forEach((f,i) => {
+          const bx = 30 + i*76;
+          if(x >= bx && x <= bx+70) haService("climate","set_fan_mode",{entity_id:eid, fan_mode:f});
+        });
+        return;
+      }
+      return;
+    }
+
+    const isStation = eid.includes("yandex_station");
+    if(isStation){
+      if(y >= 232 && y <= 280){
+        if(x < 150) haService("media_player","media_previous_track",{entity_id:eid});
+        else if(x > 210) haService("media_player","media_next_track",{entity_id:eid});
+        else haService("media_player","media_play_pause",{entity_id:eid});
+        return;
+      }
+      if(y >= 292 && y <= 326){
+        if(x < 180) stationCommand(eid, "тише");
+        else stationCommand(eid, "громче");
+        return;
+      }
+      return;
+    }
+
+    // телевизор
+    if(y >= 100 && y <= 150 && x > 130 && x < 230){
+      const st = state.lights[eid];
+      haService("media_player", st === "off" ? "turn_on" : "turn_off", {entity_id:eid});
+      return;
+    }
+    if(y >= 160 && y <= 198){
+      if(x < 150) haService("media_player","volume_down",{entity_id:eid});
+      else if(x > 210) haService("media_player","volume_up",{entity_id:eid});
+      return;
+    }
+    if(y >= 206 && y <= 240){
+      haService("media_player","volume_mute",{entity_id:eid, is_volume_muted:true});
+      return;
+    }
+    if(y >= 266 && y <= 304){
+      const sources = (attrs[eid] && attrs[eid].source_list) || [];
+      sources.slice(0,4).forEach((src,i) => {
+        const bx = 22 + i*80;
+        if(x >= bx && x <= bx+74){
+          haService("media_player","select_source",{entity_id:eid, source:src});
+          status("вход: " + src, "ok");
+          // если интеграция не переключила — пробуем голосовой командой через Станцию
+          setTimeout(() => {
+            const cur = state.lights[eid];
+            if (attrs[eid] && attrs[eid].source !== src) {
+              haService("yandex_station","send_command",
+                { entity_id: "media_player.yandex_station_spalnia",
+                  text: "включи " + src });
+            }
+          }, 2500);
+        }
+      });
+      return;
+    }
+    return;
+  }
+
+  if(settings){
+    if(y >= 66 && y <= 102){ openWifi(); return; }
+    if(y >= 110 && y <= 146){ openBt(); return; }
+    if(y >= 154 && y <= 200){ vol = Math.round(Math.min(100,Math.max(0,(x-40)/280*100))); draw(); return; }
+    if(y >= 208 && y <= 254){ bright = Math.round(Math.min(100,Math.max(0,(x-40)/280*100))); draw(); return; }
+    return;
+  }
+  if(y < 56 && x < 110){ goBack(); return; }
+  if(y < 56 && x > 250){ goHome(); return; }
+
+  const pg = PAGES[pi];
+  if(pg === "pet"){
+    bumpSleep(0.05);
+    const cx = 180, cy = 176;
+    if (Math.hypot(x - cx, y - cy) < 95) {
+      greetUntil = performance.now() + 3400;
+      mood = "happy";
+      gaze.tx = 0; gaze.ty = 0;
+    } else {
+      const moods = ["happy","wink","laugh","love","surprised","thinking","sad","angry"];
+      mood = moods[Math.floor(Math.random() * moods.length)];
+      status("эмоция: " + (MOOD_NAMES[mood] || mood), "ok");
+    }
+    draw(); return;
+  }
+  if(pg === "ha"){ haTap(x, y); return; }
+  if(pg === "alarm"){
+    if(y >= 284 && y <= 318) status(x < 180 ? "будильник −" : "будильник +", "ok");
+    return;
+  }
+  if(pg === "calc"){
+    const keys = ["7","8","9","/","4","5","6","*","1","2","3","-","C","0",".","+"];
+    keys.forEach((k,i) => {
+      const col=i%4, row=Math.floor(i/4), kx=24+col*78, ky=130+row*46;
+      if(x >= kx && x <= kx+70 && y >= ky && y <= ky+40){
+        if(k === "C") calcExpr = "";
+        else if(k === "="){ try { calcExpr = String(eval(calcExpr||"0")); } catch { calcExpr = "err"; } }
+        else calcExpr += k;
+        draw();
+      }
+    });
+    return;
+  }
+  if(pg === "timer"){
+    if(timerMode === "stopwatch"){
+      if(y >= 200 && y <= 246){
+        if(x < 180){
+          if(stopwatchRun){ stopwatchMs += performance.now() - stopwatchStart; stopwatchRun = false; }
+          else { stopwatchStart = performance.now(); stopwatchRun = true; }
+        } else { stopwatchMs = 0; stopwatchRun = false; }
+        draw(); return;
+      }
+      if(y >= 288 && y <= 320){ timerMode = "timer"; draw(); return; }
+      return;
+    }
+    if(y >= 196 && y <= 238){
+      if(x < 180){ timerRun = !timerRun; status(timerRun ? "таймер запущен" : "пауза", "ok"); }
+      else { timerLeft = 300; timerRun = false; }
+      draw(); return;
+    }
+    if(y >= 252 && y <= 286){
+      if(x < 180) timerLeft = Math.max(0, timerLeft - 60);
+      else timerLeft = Math.min(3600, timerLeft + 60);
+      status(x < 180 ? "−1 мин" : "+1 мин", "ok");
+      draw(); return;
+    }
+    if(y >= 296 && y <= 326){ timerMode = "stopwatch"; draw(); return; }
+    return;
+  }
+
+  if(pg === "ai"){ aiTap(x, y); return; }
+}
+
+// ---------- физические кнопки ----------
+const KEY = { boot:{ down:0, timer:null, clicks:0 }, pwr:{ down:0, timer:null, long:false, clicks:0 } };
+function flash(el){ el.classList.add("pressed"); setTimeout(()=>el.classList.remove("pressed"), 130); }
+
+function bootTap(){
+  KEY.boot.clicks += 1;
+  if(KEY.boot.clicks === 1){
+    clearTimeout(KEY.boot.timer);
+    KEY.boot.timer = setTimeout(() => { KEY.boot.clicks = 0; goBack(); status("BOOT: назад","ok"); }, 320);
+  } else {
+    clearTimeout(KEY.boot.timer);
+    KEY.boot.clicks = 0;
+    goHome(); status("BOOT: двойной тап — Хоми","ok");
+  }
+}
+function powerTap(){
+  KEY.pwr.clicks += 1;
+  if(screenOff){ screenOff = false; status("PWR: экран включён","ok"); draw(); return; }
+  clearTimeout(KEY.pwr.timer);
+  KEY.pwr.timer = setTimeout(() => {
+    const clicks = KEY.pwr.clicks;
+    KEY.pwr.clicks = 0;
+    if(powerOff){ powerOff = false; status("PWR: включён","ok"); draw(); return; }
+    if(clicks >= 2){
+      // двойной тап — голосовой помощник
+      goPage("ai");
+      aiAsk();
+      status("PWR: голосовой помощник","ok");
+    } else {
+      screenOff = true;
+      status("PWR: экран выключен","ok");
+      draw();
+    }
+  }, 380);
+}
+
+function powerAction(long){
+  if(long){ powerOff = !powerOff; screenOff = false; status(powerOff ? "PWR: выключен" : "PWR: включён", powerOff ? "err" : "ok"); draw(); return; }
+  powerTap();
+}
+function bindKey(el, kind){
+  el.addEventListener("pointerdown", () => {
+    flash(el); KEY[kind].down = Date.now(); KEY[kind].long = false;
+    KEY[kind].timer = setTimeout(() => {
+      KEY[kind].long = true;
+      if(kind === "boot"){ settings = true; sub = null; status("BOOT: настройки","ok"); draw(); }
+      else powerAction(true);
+    }, kind === "boot" ? 900 : 1500);
+  });
+  el.addEventListener("pointerup", () => {
+    clearTimeout(KEY[kind].timer);
+    if(KEY[kind].long){ KEY[kind].long = false; return; }
+    if(kind === "boot") bootTap(); else powerAction(false);
+  });
+  el.addEventListener("pointerleave", () => clearTimeout(KEY[kind].timer));
+}
+bindKey(document.getElementById("btnBoot"), "boot");
+bindKey(document.getElementById("btnPwr"), "pwr");
+
+// ---------- панель кнопок ----------
+function markActive(){
+  document.querySelectorAll("#pageButtons button").forEach(b => {
+    const act = b.dataset.page === PAGES[pi];
+    b.classList.toggle("active", act);
+    b.style.background = act ? "#1c3a66" : "#1c2029";
+    b.style.borderColor = act ? "#2f6fd0" : "#2c323d";
+  });
+}
+const pb = document.getElementById("pageButtons");
+PAGES.forEach(name => {
+  const b = document.createElement("button");
+  b.textContent = PAGE_NAMES[name];
+  b.dataset.page = name;
+  b.onclick = () => goPage(name);
+  pb.appendChild(b);
+});
+const mb = document.getElementById("moodButtons");
+MOODS.forEach(m => {
+  const b = document.createElement("button");
+  b.textContent = MOOD_NAMES[m];
+  b.onclick = () => { mood = m; if(PAGES[pi] !== "pet") goPage("pet"); draw(); };
+  mb.appendChild(b);
+});
+const eb = document.getElementById("eventButtons");
+EVENTS.forEach(ev => {
+  const b = document.createElement("button");
+  b.textContent = ev.label;
+  b.onclick = () => fireEvent(ev.id);
+  eb.appendChild(b);
+});
+
+// ---------- запуск ----------
+setInterval(() => {
+  if(PAGES[pi] === "timer" && timerMode === "timer" && timerRun && timerLeft > 0) timerLeft = Math.max(0, timerLeft-1);
+  decaySleep(performance.now());
+  draw();
+}, 1000);
+
+function loop(){ const pg = PAGES[pi]; if((pg === "pet" || pg === "weather" || (pg === "timer" && timerMode === "stopwatch")) && !settings && !sub && !detail) draw(); requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+
+const params = new URLSearchParams(location.search);
+if(params.get("blink")) window.__forceBlink = true;
+if(params.get("mood")) mood = params.get("mood");
+if(params.get("greet")){ greetForce = true; mood = "happy"; }
+if(params.get("page")){ const i = PAGES.indexOf(params.get("page")); if(i >= 0) pi = i; }
+if(params.get("room")) haRoom = parseInt(params.get("room"), 10);
+if(params.get("sub")) sub = params.get("sub");
+if(params.get("phase")) phaseOverride = params.get("phase");
+if(params.get("shake")) dizzyUntil = performance.now() + 600000;
+if(params.get("timer") === "stopwatch") timerMode = "stopwatch";
+if(params.get("sleepy")){ sleepiness = 1; mood = "sleepy"; }
+if(params.get("detail")){
+  const kind = params.get("detail");
+  const eid = params.get("eid") || (kind === "climate"
+      ? "climate.zal_konditsioner"
+      : "media_player.yandex_station_spalnia");
+  detail = { kind, eid };
+}
+
+loadRegistry();
+refreshClimate();
+loadUsd();
+markActive();
+draw();
+if(params.get("ask")){ setTimeout(() => aiAsk(params.get("ask") === "1" ? undefined : params.get("ask")), 800); }
+setInterval(refreshStates, 5000);
+setInterval(refreshClimate, 60000);
+setInterval(loadUsd, 1800000);
+</script>
+</body>
+</html>
+
+
