@@ -10,12 +10,15 @@
 `main/local_config.h` (образец рядом), сборка — раздел «Как собрать» ниже. Токен HA и пароль Wi-Fi вводятся
 на самой панели и её веб-странице, в коде их нет. Вопросы и предложения — во вкладку **Issues** на GitHub.
 
+**Видео живой панели:** https://youtube.com/shorts/wmoXLPgGNcw
+
 Лицензия — **MIT** (бесплатно, для любых целей; см. `LICENSE`).
 
 > **English.** Open-source firmware for the Waveshare ESP32-S3-Touch-LCD-1.85B round touch panel: a Home Assistant
 > wall remote (lights, climate, media players, sensors), clock/weather screensaver, timer, alarm and an animated
 > mascot. ESP-IDF 5.5 + LVGL 9. On-device Wi-Fi setup (scan, pick, password keypad), up to 5 saved networks,
 > HA over `ws://` at home and `wss://` (e.g. Tailscale Funnel) away from home. UI is in Russian. MIT license.
+> Video: https://youtube.com/shorts/wmoXLPgGNcw
 
 Снимок на **2026-12-07**. Эта папка собрана для продолжения работы с любым ассистентом (ИИ или человеком):
 здесь всё, что нужно, чтобы понять проект, собрать его, прошить и не наступить на уже найденные грабли.
