@@ -53,6 +53,10 @@ bool ha_call(const char *domain, const char *service, const char *entity_id, con
 // Отладка: JSON со всеми сущностями и их состоянием (для страницы /ha/state). Вызывающий освобождает через cJSON_free.
 char *ha_dump_json();
 
-// Настройки (NVS "ha"): адрес "хост:порт" и токен. Пустой token при сохранении — оставить прежний.
-void ha_get_config(char *host, size_t host_len, bool *has_token);
-void ha_set_config(const char *host, const char *token);
+// Настройки (NVS "ha"): адрес в домашней сети "хост:порт", внешний адрес (имя сервера для доступа
+// из интернета по https, напр. Tailscale Funnel; пусто — только дома) и токен.
+// Пустой token при сохранении — оставить прежний; remote == nullptr — не менять.
+void ha_get_config(char *host, size_t host_len, bool *has_token, char *remote = nullptr, size_t remote_len = 0);
+void ha_set_config(const char *host, const char *token, const char *remote = nullptr);
+// Через какой адрес сейчас связь: true — внешний (интернет), false — домашний.
+bool ha_via_remote();

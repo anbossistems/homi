@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.cpp" "net.cpp" "ha.cpp" "perf.cpp" "home.cpp" "ui.cpp" "remote.cpp" "power.cpp" "saver.cpp" "pet.cpp" "sky.cpp" "rate.cpp" "sound.cpp" "timers.cpp" "lv_mem_psram.c"
+    SRCS "main.cpp" "net.cpp" "ha.cpp" "perf.cpp" "home.cpp" "ui.cpp" "remote.cpp" "power.cpp" "saver.cpp" "pet.cpp" "sky.cpp" "rate.cpp" "sound.cpp" "timers.cpp" "wifi_ui.cpp" "lv_mem_psram.c"
          "homi_font_14.c" "homi_font_18.c" "homi_font_32.c" "homi_font_clock.c"
     INCLUDE_DIRS "."
     WHOLE_ARCHIVE

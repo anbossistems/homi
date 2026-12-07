@@ -21,3 +21,6 @@ secrets.yaml
 *token*.txt
 *.dump
 dump*.bin
+
+# Скрипты для своего сервера HA (адреса, пути конкретного дома)
+tools/server/

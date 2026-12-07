@@ -17,6 +17,7 @@
 #include "pet.h"
 #include "saver.h"
 #include "timers.h"
+#include "wifi_ui.h"
 
 LV_FONT_DECLARE(homi_font_14);
 LV_FONT_DECLARE(homi_font_18);
@@ -53,7 +54,7 @@ struct RowUi {
     lv_obj_t *dot = nullptr;
 };
 
-enum class View { Saver, Pet, Station, Rooms, Room, Remote, Clock }; // Clock — таймер/будильник (экран в room_scr)
+enum class View { Saver, Pet, Station, Rooms, Room, Remote, Clock, Wifi }; // Clock — таймер/будильник, Wifi — сети (экран в room_scr)
 
 View view = View::Saver;
 constexpr uint32_t SAVER_IDLE_MS = 60 * 1000; // без касаний минуту — на заставку
@@ -68,9 +69,9 @@ lv_obj_t *rooms_scr = nullptr;
 lv_obj_t *rooms_list = nullptr;
 lv_obj_t *top_badge = nullptr;  // часы / состояние сети на экране комнат
 RowUi room_rows[16];
-// После комнат в списке — две строки «Таймер» и «Будильник» (номера N_ROOMS и N_ROOMS + 1).
-constexpr int N_EXTRA = 2;
-const char *const EXTRA_NAMES[N_EXTRA] = {"Таймер", "Будильник"};
+// После комнат в списке — «Таймер», «Будильник», «Wi-Fi» (номера N_ROOMS, N_ROOMS + 1, N_ROOMS + 2).
+constexpr int N_EXTRA = 3;
+const char *const EXTRA_NAMES[N_EXTRA] = {"Таймер", "Будильник", "Wi-Fi"};
 
 lv_obj_t *room_scr = nullptr;
 lv_obj_t *room_badge = nullptr;
@@ -276,7 +277,8 @@ void refresh_rooms()
         char text[48];
         bool on;
         if (k == 0) timers_timer_summary(text, sizeof(text), &on);
-        else timers_alarm_summary(text, sizeof(text), &on);
+        else if (k == 1) timers_alarm_summary(text, sizeof(text), &on);
+        else wifi_ui_summary(text, sizeof(text), &on);
         set_text(room_rows[N_ROOMS + k].value, text);
         lv_obj_set_style_bg_color(room_rows[N_ROOMS + k].dot, lv_color_hex(on ? C_ON : C_OFF), 0);
     }
@@ -346,10 +348,11 @@ void open_clock(int which)
     if (view != View::Rooms || !nav_allowed()) return;
     room_scr = make_screen();
     if (which == 0) timers_build_timer(room_scr);
-    else timers_build_alarm(room_scr);
-    view = View::Clock;
+    else if (which == 1) timers_build_alarm(room_scr);
+    else wifi_ui_build(room_scr);
+    view = which == 2 ? View::Wifi : View::Clock;
     lv_screen_load_anim(room_scr, LV_SCREEN_LOAD_ANIM_MOVE_RIGHT, ANIM_MS, 0, false);
-    ESP_LOGI(TAG, "%s", which == 0 ? "Таймер" : "Будильник");
+    ESP_LOGI(TAG, "%s", which == 0 ? "Таймер" : which == 1 ? "Будильник" : "Wi-Fi");
 }
 
 void open_remote(int k)
@@ -479,6 +482,7 @@ void go_back()
         return;
     }
     if (view == View::Rooms || view == View::Pet || view == View::Station) { to_saver(true); return; }
+    if (view == View::Wifi && wifi_ui_back()) return; // с клавиатуры/результата — сначала к списку сетей
     to_rooms();
 }
 
@@ -500,7 +504,7 @@ void go_home()
 
 void on_refresh(lv_timer_t *)
 {
-    if (view == View::Saver || view == View::Pet || view == View::Clock || power_screen_is_off()) return; // заставку и таймеры обновляет on_second, маскот — свой таймер
+    if (view == View::Saver || view == View::Pet || view == View::Clock || view == View::Wifi || power_screen_is_off()) return; // заставку и таймеры обновляет on_second, маскот — свой таймер
     // Пульт обновляем каждый раз: у него истекают «ожидания подтверждения».
     if (view == View::Remote || view == View::Station) { remote_refresh(); return; }
     const uint32_t g = ha_generation();

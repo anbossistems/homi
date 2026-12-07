@@ -4,12 +4,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 #include "cJSON.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_crt_bundle.h"
 #include "esp_transport.h"
+#include "esp_transport_ssl.h"
 #include "esp_transport_tcp.h"
 #include "esp_transport_ws.h"
 #include "freertos/FreeRTOS.h"
@@ -25,6 +28,11 @@ namespace {
 const char *TAG = "ha";
 const char *NVS_NS = "ha";
 const char *DEFAULT_HOST = HOMI_HA_HOST;
+#ifdef HOMI_HA_REMOTE
+const char *DEFAULT_REMOTE = HOMI_HA_REMOTE;
+#else
+const char *DEFAULT_REMOTE = "";
+#endif
 constexpr int MAX_ENT = 32;
 constexpr size_t RX_CAP = 96 * 1024;       // буфер приёма в PSRAM: первый ответ подписки может быть большим
 constexpr int64_t PING_EVERY_US = 30000000; // пинг раз в 30 с
@@ -44,11 +52,15 @@ HaEntity *ents = nullptr; // MAX_ENT штук, в PSRAM: таблица боль
 HaState state = HaState::NoConfig;
 uint32_t gen = 0;
 char host[64] = {};
+char remote[96] = {};
 char token[400] = {};
 TaskHandle_t task = nullptr;
 QueueHandle_t cmdq = nullptr;
 char *rx = nullptr;
-esp_transport_handle_t ws = nullptr;
+esp_transport_handle_t ws = nullptr;     // текущее соединение — одно из двух ниже
+esp_transport_handle_t ws_lan = nullptr; // ws:// в домашней сети
+esp_transport_handle_t ws_tls = nullptr; // wss:// через интернет (сертификат проверяется по встроенному набору)
+bool via_remote = false;
 
 struct Lock {
     Lock() { xSemaphoreTake(mtx, portMAX_DELAY); }
@@ -302,14 +314,14 @@ void send_command(const Cmd &c, int id)
     cJSON_Delete(j);
 }
 
-enum class SessionEnd { Lost, AuthFailed, Reconfigured };
+enum class SessionEnd { NoConnect, Lost, AuthFailed, Reconfigured };
 
 SessionEnd session(const char *h, int port, const char *tok)
 {
     set_state(HaState::Connecting);
-    if (esp_transport_connect(ws, h, port, 5000) < 0) {
+    if (esp_transport_connect(ws, h, port, ws == ws_tls ? 10000 : 4000) < 0) {
         ESP_LOGW(TAG, "Нет соединения с %s:%d", h, port);
-        return SessionEnd::Lost;
+        return SessionEnd::NoConnect;
     }
     SessionEnd end = SessionEnd::Lost;
     ESP_LOGI(TAG, "Соединение есть, ответ на рукопожатие %d; свободно внутр. %u", esp_transport_ws_get_upgrade_request_status(ws),
@@ -403,10 +415,11 @@ void ha_task(void *)
 {
     uint32_t backoff_ms = 2000;
     for (;;) {
-        char h[64], tok[sizeof(token)];
+        char h[64], r[sizeof(remote)], tok[sizeof(token)];
         {
             Lock l;
             copy_str(h, sizeof(h), host);
+            copy_str(r, sizeof(r), remote);
             copy_str(tok, sizeof(tok), token);
         }
         if (!tok[0]) {
@@ -428,7 +441,21 @@ void ha_task(void *)
             continue;
         }
         const int64_t started = esp_timer_get_time();
-        const SessionEnd end = session(name, port, tok);
+        // Сначала домашний адрес (быстро и без шифрования), не вышло — внешний через интернет.
+        ws = ws_lan;
+        via_remote = false;
+        SessionEnd end = session(name, port, tok);
+        if (end == SessionEnd::NoConnect && r[0]) {
+            char rname[sizeof(remote)];
+            int rport;
+            parse_host(r, rname, sizeof(rname), &rport);
+            if (!std::strchr(r, ':')) rport = 443;
+            ESP_LOGI(TAG, "Дома HA не отвечает — пробую через интернет: %s:%d", rname, rport);
+            ws = ws_tls;
+            via_remote = true;
+            end = session(rname, rport, tok);
+            if (end == SessionEnd::NoConnect) via_remote = false;
+        }
         if (esp_timer_get_time() - started > 60000000) backoff_ms = 2000; // сессия была долгой — сеть в порядке
         { Lock l; gen++; }
         if (end == SessionEnd::Reconfigured) { backoff_ms = 2000; continue; }
@@ -447,11 +474,14 @@ void load_config()
 {
     nvs_handle_t h;
     copy_str(host, sizeof(host), DEFAULT_HOST);
+    copy_str(remote, sizeof(remote), DEFAULT_REMOTE);
     if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
     size_t n = sizeof(host);
     if (nvs_get_str(h, "host", host, &n) != ESP_OK) copy_str(host, sizeof(host), DEFAULT_HOST);
     n = sizeof(token);
     if (nvs_get_str(h, "token", token, &n) != ESP_OK) token[0] = 0;
+    n = sizeof(remote);
+    if (nvs_get_str(h, "remote", remote, &n) != ESP_OK) copy_str(remote, sizeof(remote), DEFAULT_REMOTE);
     nvs_close(h);
 }
 
@@ -469,12 +499,19 @@ void ha_start(const char *const *entity_ids, int count)
     cJSON_Hooks hooks = {.malloc_fn = psram_malloc, .free_fn = free};
     cJSON_InitHooks(&hooks);
     rx = static_cast<char *>(psram_malloc(RX_CAP));
-    ws = esp_transport_ws_init(esp_transport_tcp_init());
-    esp_transport_ws_set_path(ws, "/api/websocket");
+    ws_lan = esp_transport_ws_init(esp_transport_tcp_init());
+    esp_transport_ws_set_path(ws_lan, "/api/websocket");
+    esp_transport_handle_t ssl = esp_transport_ssl_init();
+    esp_transport_ssl_crt_bundle_attach(ssl, esp_crt_bundle_attach);
+    ws_tls = esp_transport_ws_init(ssl);
+    esp_transport_ws_set_path(ws_tls, "/api/websocket");
+    ws = ws_lan;
     load_config();
-    ESP_LOGI(TAG, "HA: %s, токен %s", host, token[0] ? "задан" : "не задан");
+    ESP_LOGI(TAG, "HA: %s, снаружи: %s, токен %s", host, remote[0] ? remote : "нет", token[0] ? "задан" : "не задан");
     ESP_LOGI(TAG, "Свободно внутренней памяти: %u байт, наибольший блок %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-    if (xTaskCreatePinnedToCore(ha_task, "ha", 8192, nullptr, 4, &task, 0) != pdPASS) ESP_LOGE(TAG, "Задача HA не создана: не хватает памяти");
+    // Стек в PSRAM: TLS-рукопожатию нужен стек побольше, а внутренней памяти мало. Задача не пишет во флеш.
+    if (xTaskCreatePinnedToCoreWithCaps(ha_task, "ha", 12288, nullptr, 4, &task, 0, MALLOC_CAP_SPIRAM) != pdPASS)
+        ESP_LOGE(TAG, "Задача HA не создана: не хватает памяти");
 }
 
 HaState ha_state() { Lock l; return state; }
@@ -545,22 +582,33 @@ char *ha_dump_json()
     return s;
 }
 
-void ha_get_config(char *h, size_t len, bool *has_token)
+void ha_get_config(char *h, size_t len, bool *has_token, char *r, size_t rlen)
 {
     Lock l;
     copy_str(h, len, host);
     *has_token = token[0] != 0;
+    if (r && rlen) copy_str(r, rlen, remote);
 }
 
-void ha_set_config(const char *h, const char *tok)
+bool ha_via_remote() { Lock l; return state == HaState::Online && via_remote; }
+
+void ha_set_config(const char *h, const char *tok, const char *r)
 {
     {
         Lock l;
         if (h && h[0]) copy_str(host, sizeof(host), h);
         if (tok && tok[0]) copy_str(token, sizeof(token), tok);
+        if (r) {
+            // Принимаем и вставленную ссылку: «https://имя/» → «имя».
+            for (const char *pre : {"https://", "wss://", "http://"})
+                if (!std::strncmp(r, pre, std::strlen(pre))) { r += std::strlen(pre); break; }
+            copy_str(remote, sizeof(remote), r);
+            if (char *s = std::strchr(remote, '/')) *s = 0;
+        }
         nvs_handle_t nh;
         if (nvs_open(NVS_NS, NVS_READWRITE, &nh) == ESP_OK) {
             nvs_set_str(nh, "host", host);
+            nvs_set_str(nh, "remote", remote);
             if (tok && tok[0]) nvs_set_str(nh, "token", token);
             nvs_commit(nh);
             nvs_close(nh);

@@ -9,3 +9,7 @@
 // Сущности Яндекс Станций в HA (в ID есть серийный номер устройства).
 #define HOMI_STATION_ZAL "media_player.yandex_station_zal"
 #define HOMI_STATION_SPALNIA "media_player.yandex_station_spalnia"
+
+// Адрес HA снаружи, для работы вне дома (например, Tailscale Funnel: имя.ts.net, https).
+// Пусто — только домашняя сеть. Можно сменить на странице панели /ha.
+#define HOMI_HA_REMOTE ""
