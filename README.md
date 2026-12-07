@@ -1,5 +1,22 @@
 # Хоми — прошивка настенной панели умного дома (рабочий прототип)
 
+**Кому пригодится.** Если у вас есть Home Assistant и хочется небольшой круглый пульт на стену или на стол:
+свет, кондиционер, Яндекс Станции, датчики, часы с погодой, будильник, таймер и забавный маскот.
+Подходит одна плата — **Waveshare ESP32-S3-Touch-LCD-1.85B** (круглый сенсорный экран 1,85″, есть аккумулятор
+и динамик), без пайки. Wi-Fi выбирается прямо на экране, а дома и вне дома панель работает с HA сама
+(вне дома — через интернет, например Tailscale Funnel).
+
+**Как начать:** список своих комнат и устройств — `source/homi-fw/main/home.cpp`, свои адреса —
+`main/local_config.h` (образец рядом), сборка — раздел «Как собрать» ниже. Токен HA и пароль Wi-Fi вводятся
+на самой панели и её веб-странице, в коде их нет. Вопросы и предложения — во вкладку **Issues** на GitHub.
+
+Лицензия — **MIT** (бесплатно, для любых целей; см. `LICENSE`).
+
+> **English.** Open-source firmware for the Waveshare ESP32-S3-Touch-LCD-1.85B round touch panel: a Home Assistant
+> wall remote (lights, climate, media players, sensors), clock/weather screensaver, timer, alarm and an animated
+> mascot. ESP-IDF 5.5 + LVGL 9. On-device Wi-Fi setup (scan, pick, password keypad), up to 5 saved networks,
+> HA over `ws://` at home and `wss://` (e.g. Tailscale Funnel) away from home. UI is in Russian. MIT license.
+
 Снимок на **2026-12-07**. Эта папка собрана для продолжения работы с любым ассистентом (ИИ или человеком):
 здесь всё, что нужно, чтобы понять проект, собрать его, прошить и не наступить на уже найденные грабли.
 Начинать чтение отсюда, потом — `source/homi-fw/SPEC.md` (замысел) и `source/homi-fw/NOTES.md` (дневник с замерами).
